@@ -1,0 +1,76 @@
+import hashlib
+import threading
+import unittest
+from unittest.mock import patch
+
+from processamento import (
+    WorkerHandler,
+    WorkerServer,
+    calculate_distributed,
+    calculate_locally,
+    generate_messages,
+    hash_messages,
+    split_evenly,
+    start_interactive,
+)
+
+
+class ProcessingTests(unittest.TestCase):
+    def test_hash_matches_sha256_standard(self):
+        self.assertEqual(
+            hash_messages(["abc"]),
+            [hashlib.sha256(b"abc").hexdigest()],
+        )
+
+    def test_split_evenly_preserves_all_items(self):
+        items = ["a", "b", "c", "d", "e"]
+        batches = split_evenly(items, 3)
+        self.assertEqual(batches, [["a", "b"], ["c", "d"], ["e"]])
+        self.assertEqual([item for batch in batches for item in batch], items)
+
+    def test_local_processes_match_sequential_hashes(self):
+        messages = generate_messages(12)
+        self.assertEqual(
+            calculate_locally(messages, workers=2),
+            hash_messages(messages),
+        )
+
+    def test_distributed_workers_match_sequential_hashes(self):
+        server = WorkerServer(("127.0.0.1", 0), WorkerHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            messages = generate_messages(12)
+            endpoint = server.server_address
+            self.assertEqual(
+                calculate_distributed(messages, [endpoint]),
+                hash_messages(messages),
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_interactive_worker_starts_with_default_port(self):
+        with (
+            patch("builtins.input", side_effect=["1", ""]),
+            patch("processamento.run_worker") as run_worker,
+        ):
+            start_interactive()
+        run_worker.assert_called_once_with("0.0.0.0", 9000)
+
+    def test_interactive_coordinator_uses_worker_ip_and_defaults(self):
+        with (
+            patch("builtins.input", side_effect=["2", "192.168.1.20", "", ""]),
+            patch("processamento.run_calculation") as run_calculation,
+        ):
+            start_interactive()
+        args = run_calculation.call_args.args[0]
+        self.assertEqual(args.mode, "distributed")
+        self.assertEqual(args.nodes, ["192.168.1.20:9000"])
+        self.assertEqual(args.count, 10000)
+        self.assertEqual(args.output, "resultados.tsv")
+
+
+if __name__ == "__main__":
+    unittest.main()

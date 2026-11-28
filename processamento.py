@@ -1,0 +1,401 @@
+"""Parallel SHA-256 calculations locally or across machines over TCP."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import socket
+import socketserver
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
+from typing import Sequence
+
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+DEFAULT_PORT = 9000
+
+
+def generate_messages(count: int) -> list[str]:
+    return [f"mensagem-{index:08d}" for index in range(count)]
+
+
+def hash_messages(messages: Sequence[str]) -> list[str]:
+    return [
+        hashlib.sha256(message.encode("utf-8")).hexdigest()
+        for message in messages
+    ]
+
+
+def split_evenly(items: Sequence[str], parts: int) -> list[list[str]]:
+    if parts < 1:
+        raise ValueError("A quantidade de partes precisa ser maior que zero.")
+
+    quotient, remainder = divmod(len(items), parts)
+    result = []
+    start = 0
+    for index in range(parts):
+        size = quotient + (1 if index < remainder else 0)
+        result.append(list(items[start : start + size]))
+        start += size
+    return result
+
+
+def calculate_locally(messages: Sequence[str], workers: int) -> list[str]:
+    if workers < 1:
+        raise ValueError("A quantidade de processos precisa ser maior que zero.")
+    if not messages:
+        return []
+
+    batches = split_evenly(messages, min(workers, len(messages)))
+    with ProcessPoolExecutor(max_workers=len(batches)) as executor:
+        results = executor.map(hash_messages, batches)
+        return [digest for batch in results for digest in batch]
+
+
+def parse_endpoint(endpoint: str) -> tuple[str, int]:
+    host, separator, port_text = endpoint.rpartition(":")
+    if not separator or not host:
+        raise argparse.ArgumentTypeError(
+            f"Endereço inválido '{endpoint}'. Use IP:PORTA, por exemplo 192.168.1.20:9000."
+        )
+    try:
+        port = int(port_text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"Porta inválida em '{endpoint}': {port_text}"
+        ) from error
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"Porta fora do intervalo em '{endpoint}'.")
+    return host, port
+
+
+def request_hashes(endpoint: tuple[str, int], messages: Sequence[str]) -> list[str]:
+    request = json.dumps(
+        {"operation": "sha256", "messages": messages},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    if len(request) > MAX_REQUEST_BYTES:
+        raise ValueError(
+            f"Lote para {endpoint[0]}:{endpoint[1]} excede "
+            f"{MAX_REQUEST_BYTES} bytes."
+        )
+
+    try:
+        with socket.create_connection(endpoint, timeout=30) as connection:
+            connection.settimeout(30)
+            connection.sendall(request + b"\n")
+            with connection.makefile("rb") as response_stream:
+                response_line = response_stream.readline(MAX_RESPONSE_BYTES + 1)
+    except OSError as error:
+        raise ConnectionError(
+            f"Falha ao comunicar com {endpoint[0]}:{endpoint[1]}: {error}"
+        ) from error
+
+    if not response_line:
+        raise ConnectionError(f"O worker {endpoint[0]}:{endpoint[1]} encerrou a conexão sem resposta.")
+    if len(response_line) > MAX_RESPONSE_BYTES:
+        raise ValueError(f"Resposta excessivamente grande de {endpoint[0]}:{endpoint[1]}.")
+
+    try:
+        response = json.loads(response_line.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(
+            f"Resposta inválida recebida de {endpoint[0]}:{endpoint[1]}."
+        ) from error
+
+    if not isinstance(response, dict) or response.get("ok") is not True:
+        detail = response.get("error", "erro não especificado") if isinstance(response, dict) else "formato inválido"
+        raise RuntimeError(f"Worker {endpoint[0]}:{endpoint[1]}: {detail}")
+
+    hashes = response.get("hashes")
+    if (
+        not isinstance(hashes, list)
+        or len(hashes) != len(messages)
+        or not all(isinstance(digest, str) for digest in hashes)
+    ):
+        raise ValueError(f"Resposta incompleta ou inválida de {endpoint[0]}:{endpoint[1]}.")
+    return hashes
+
+
+def calculate_distributed(
+    messages: Sequence[str],
+    endpoints: Sequence[tuple[str, int]],
+) -> list[str]:
+    if not endpoints:
+        raise ValueError("Informe pelo menos um worker com --nodes.")
+    if not messages:
+        return []
+
+    batches = split_evenly(messages, min(len(endpoints), len(messages)))
+    active_endpoints = endpoints[: len(batches)]
+    with ThreadPoolExecutor(max_workers=len(batches)) as executor:
+        futures = [
+            executor.submit(request_hashes, endpoint, batch)
+            for endpoint, batch in zip(active_endpoints, batches)
+        ]
+        return [digest for future in futures for digest in future.result()]
+
+
+class WorkerHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        request_line = self.rfile.readline(MAX_REQUEST_BYTES + 1)
+        if not request_line:
+            return
+        if len(request_line) > MAX_REQUEST_BYTES:
+            self._send_error("Requisição excede o limite de tamanho.")
+            return
+
+        try:
+            request = json.loads(request_line.decode("utf-8"))
+            if not isinstance(request, dict) or request.get("operation") != "sha256":
+                raise ValueError("Operação inválida. A operação aceita é 'sha256'.")
+            messages = request.get("messages")
+            if not isinstance(messages, list) or not all(
+                isinstance(message, str) for message in messages
+            ):
+                raise ValueError("'messages' deve ser uma lista de textos.")
+            response = {"ok": True, "hashes": hash_messages(messages)}
+            encoded_response = json.dumps(response).encode("utf-8") + b"\n"
+            if len(encoded_response) > MAX_RESPONSE_BYTES:
+                self._send_error("Resposta excede o limite de tamanho.")
+                return
+            self.wfile.write(encoded_response)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            self._send_error(str(error))
+
+    def _send_error(self, message: str) -> None:
+        response = json.dumps({"ok": False, "error": message}).encode("utf-8") + b"\n"
+        self.wfile.write(response)
+
+
+class WorkerServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def run_worker(host: str, port: int) -> None:
+    with WorkerServer((host, port), WorkerHandler) as server:
+        if host == "0.0.0.0":
+            addresses = local_ipv4_addresses()
+            print("Worker SHA-256 iniciado.")
+            if addresses:
+                print("IP(s) deste computador: " + ", ".join(addresses))
+                print(f"No coordenador, informe um desses IPs com a porta {port}.")
+            else:
+                print("Não consegui detectar o IP. Consulte 'ipconfig' neste computador.")
+            print("Mantenha esta janela aberta enquanto o coordenador executa o cálculo.")
+        print(f"Escutando na porta {port}. Pressione Ctrl+C para parar.")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nWorker encerrado.")
+
+
+def local_ipv4_addresses() -> list[str]:
+    addresses = {
+        result[4][0]
+        for result in socket.getaddrinfo(
+            socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM
+        )
+        if not result[4][0].startswith("127.")
+    }
+    return sorted(addresses)
+
+
+def prompt_positive_int(prompt: str, default: int) -> int:
+    while True:
+        value = input(f"{prompt} [{default}]: ").strip()
+        if not value:
+            return default
+        try:
+            return positive_int(value)
+        except argparse.ArgumentTypeError as error:
+            print(error)
+
+
+def start_interactive() -> None:
+    print("\n=== SHA-256 entre dois computadores ===")
+    print("1 - Este computador será o WORKER (recebe os cálculos)")
+    print("2 - Este computador será o COORDENADOR (envia os cálculos)")
+    while True:
+        role = input("Escolha 1 ou 2: ").strip()
+        if role in {"1", "2"}:
+            break
+        print("Digite 1 ou 2.")
+
+    if role == "1":
+        print("\nInicie o worker primeiro. Depois, informe o IP exibido ao computador coordenador.")
+        print("Se o Firewall do Windows perguntar, permita o Python na rede privada.")
+        input("Pressione Enter para iniciar o worker...")
+        run_worker("0.0.0.0", DEFAULT_PORT)
+        return
+
+    while True:
+        worker_ip = input(f"IP do computador worker (porta {DEFAULT_PORT}): ").strip()
+        if worker_ip:
+            try:
+                parse_endpoint(f"{worker_ip}:{DEFAULT_PORT}")
+                break
+            except argparse.ArgumentTypeError as error:
+                print(error)
+        else:
+            print("Informe o IP mostrado na janela do worker.")
+
+    count = prompt_positive_int("Quantidade de mensagens SHA-256", 10000)
+    output = input("Arquivo de resultados [resultados.tsv]: ").strip()
+    if not output:
+        output = "resultados.tsv"
+
+    print("\nConectando ao worker. Mantenha a janela do worker aberta...")
+    run_calculation(
+        argparse.Namespace(
+            mode="distributed",
+            count=count,
+            workers=1,
+            nodes=[f"{worker_ip}:{DEFAULT_PORT}"],
+            output=output,
+        )
+    )
+
+
+def write_results(path: str, messages: Sequence[str], hashes: Sequence[str]) -> None:
+    with Path(path).open("w", encoding="utf-8", newline="\n") as output:
+        for index, (message, digest) in enumerate(zip(messages, hashes)):
+            output.write(f"{index}\t{message}\t{digest}\n")
+
+
+def run_calculation(args: argparse.Namespace) -> None:
+    messages = generate_messages(args.count)
+    started_at = time.perf_counter()
+
+    if args.mode == "local":
+        hashes = calculate_locally(messages, args.workers)
+        worker_description = f"{min(args.workers, args.count)} processo(s)"
+    else:
+        endpoints = [parse_endpoint(value) for value in args.nodes]
+        hashes = calculate_distributed(messages, endpoints)
+        worker_description = f"{min(len(endpoints), args.count)} worker(s) remoto(s)"
+
+    elapsed = time.perf_counter() - started_at
+    if len(hashes) != len(messages):
+        raise RuntimeError("A quantidade de hashes calculada não corresponde à entrada.")
+    if args.output:
+        write_results(args.output, messages, hashes)
+
+    throughput = len(hashes) / elapsed if elapsed else math.inf
+    print(f"Modo: {args.mode}")
+    print(f"Mensagens processadas: {len(hashes)}")
+    print(f"Paralelismo: {worker_description}")
+    print(f"Tempo: {elapsed:.3f} s")
+    print(f"Taxa: {throughput:.2f} hashes/s")
+    if args.output:
+        print(f"Resultados gravados em: {args.output}")
+    for index, (message, digest) in enumerate(zip(messages, hashes)):
+        if index == 5:
+            break
+        print(f"{message} -> {digest}")
+
+
+def positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Informe um número inteiro.") from error
+    if number < 1:
+        raise argparse.ArgumentTypeError("O valor precisa ser maior que zero.")
+    return number
+
+
+def nonnegative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Informe um número inteiro.") from error
+    if number < 0:
+        raise argparse.ArgumentTypeError("O valor não pode ser negativo.")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Calcula hashes SHA-256 em paralelo localmente ou via rede."
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    interactive_parser = subparsers.add_parser(
+        "iniciar",
+        help="Abre um menu simples para conectar dois computadores.",
+    )
+    interactive_parser.set_defaults(func=lambda args: start_interactive())
+
+    run_parser = subparsers.add_parser("run", help="Executa um lote de cálculos.")
+    run_parser.add_argument(
+        "--mode",
+        choices=("local", "distributed"),
+        default="local",
+        help="Execução local com processos ou distribuída entre workers via TCP.",
+    )
+    run_parser.add_argument(
+        "--count",
+        type=nonnegative_int,
+        default=10000,
+        help="Quantidade de mensagens para calcular (padrão: 10000).",
+    )
+    run_parser.add_argument(
+        "--workers",
+        type=positive_int,
+        default=os.cpu_count() or 1,
+        help="Processos para o modo local (padrão: número de CPUs).",
+    )
+    run_parser.add_argument(
+        "--nodes",
+        nargs="+",
+        default=[],
+        metavar="IP:PORTA",
+        help="Endereços dos workers no modo distribuído.",
+    )
+    run_parser.add_argument(
+        "--output",
+        metavar="ARQUIVO",
+        help="Grava todos os resultados em TSV: índice, mensagem e hash.",
+    )
+    run_parser.set_defaults(func=run_calculation)
+
+    worker_parser = subparsers.add_parser("worker", help="Inicia um worker TCP.")
+    worker_parser.add_argument(
+        "--bind",
+        default="0.0.0.0",
+        help="Interface de rede para escutar (padrão: 0.0.0.0).",
+    )
+    worker_parser.add_argument(
+        "--port",
+        type=positive_int,
+        default=DEFAULT_PORT,
+        help=f"Porta TCP do worker (padrão: {DEFAULT_PORT}).",
+    )
+    worker_parser.set_defaults(func=lambda args: run_worker(args.bind, args.port))
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.command == "worker" and args.port > 65535:
+        parser.error("A porta precisa estar entre 1 e 65535.")
+    if args.command == "run":
+        for endpoint in args.nodes:
+            try:
+                parse_endpoint(endpoint)
+            except argparse.ArgumentTypeError as error:
+                parser.error(str(error))
+        if args.mode == "distributed" and not args.nodes:
+            parser.error("No modo distribuído, informe ao menos um --nodes IP:PORTA.")
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
