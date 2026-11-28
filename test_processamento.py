@@ -86,6 +86,27 @@ class ProcessingTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_distributed_splits_large_responses_and_preserves_order(self):
+        server = WorkerServer(("127.0.0.1", 0), WorkerHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            messages = generate_messages(12)
+            endpoint = server.server_address
+            worker_output = io.StringIO()
+            with (
+                patch("processamento.MAX_RESPONSE_BYTES", 160),
+                redirect_stdout(worker_output),
+            ):
+                hashes = calculate_distributed(messages, [endpoint])
+
+            self.assertEqual(hashes, hash_messages(messages))
+            self.assertIn("Recebido lote de 1 mensagem(ns)", worker_output.getvalue())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_interactive_worker_starts_with_default_port(self):
         with (
             patch("builtins.input", side_effect=["1", ""]),

@@ -81,7 +81,7 @@ python processamento.py run --mode distributed --count 100000 --nodes 127.0.0.1:
 
 Na janela do worker aparecerá uma confirmação quando ele receber um lote e outra quando terminar os cálculos e enviar o resultado ao coordenador.
 
-O menu funciona igual nos dois sistemas; muda apenas o comando para iniciar Python. O programa usa a porta TCP `9000`. Não exponha essa porta diretamente à internet.
+O menu funciona igual nos dois sistemas; muda apenas o comando para iniciar Python. Lotes grandes são divididos automaticamente em mensagens menores, enviados ao worker em sequência e reunidos pelo coordenador. O programa usa a porta TCP `9000`. Não exponha essa porta diretamente à internet.
 
 ### Se aparecer "não foi possível conectar ao worker"
 

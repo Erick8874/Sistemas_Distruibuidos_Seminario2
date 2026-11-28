@@ -174,6 +174,16 @@ def split_request_batches(messages: Sequence[str]) -> list[list[str]]:
     return batches
 
 
+def process_worker_batches(
+    endpoint: tuple[str, int],
+    batches: Sequence[Sequence[str]],
+) -> list[str]:
+    hashes = []
+    for batch in batches:
+        hashes.extend(request_hashes(endpoint, batch))
+    return hashes
+
+
 def calculate_distributed(
     messages: Sequence[str],
     endpoints: Sequence[tuple[str, int]],
@@ -183,17 +193,18 @@ def calculate_distributed(
     if not messages:
         return []
 
-    batches = split_evenly(messages, min(len(endpoints), len(messages)))
-    active_endpoints = endpoints[: len(batches)]
-    requests = [
-        (endpoint, request_batch)
-        for endpoint, batch in zip(active_endpoints, batches)
-        for request_batch in split_request_batches(batch)
+    worker_count = min(len(endpoints), len(messages))
+    worker_batches = [
+        (endpoint, split_request_batches(batch))
+        for endpoint, batch in zip(
+            endpoints[:worker_count],
+            split_evenly(messages, worker_count),
+        )
     ]
-    with ThreadPoolExecutor(max_workers=len(requests)) as executor:
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
         futures = [
-            executor.submit(request_hashes, endpoint, batch)
-            for endpoint, batch in requests
+            executor.submit(process_worker_batches, endpoint, batches)
+            for endpoint, batches in worker_batches
         ]
         return [digest for future in futures for digest in future.result()]
 
