@@ -81,6 +81,29 @@ python processamento.py run --mode distributed --count 100000 --nodes 127.0.0.1:
 
 O menu funciona igual nos dois sistemas; muda apenas o comando para iniciar Python. O programa usa a porta TCP `9000`. Não exponha essa porta diretamente à internet.
 
+### Se aparecer "não foi possível conectar ao worker"
+
+1. Confirme que a janela do worker continua aberta e mostra `Escutando na porta 9000`.
+2. Confira se digitou no coordenador o IP do worker exibido pelo próprio programa, sem trocar os computadores.
+3. Teste a conexão a partir do coordenador (substitua o IP pelo IP mostrado pelo worker):
+
+   **Windows (PowerShell):**
+
+   ```powershell
+   Test-NetConnection 192.168.1.7 -Port 9000
+   ```
+
+   O resultado esperado é `TcpTestSucceeded : True`.
+
+   **Linux Mint:**
+
+   ```bash
+   python3 -c "import socket; socket.create_connection(('192.168.1.7', 9000), timeout=5); print('Conexão OK')"
+   ```
+
+4. Se o teste falhar, permita conexões TCP de entrada na porta `9000` no firewall do computador worker, apenas na rede privada/local. No Windows, permita o Python no perfil de rede privada; no Linux Mint com UFW ativo, libere a porta para a faixa da rede local.
+5. Confirme que os dois computadores estão na mesma rede e que ela não é uma rede Wi-Fi de convidados com isolamento de dispositivos.
+
 Para configurar múltiplos workers ou portas diferentes, use os comandos avançados abaixo. O coordenador divide as mensagens entre os workers e reúne os resultados na ordem original:
 
 ```powershell

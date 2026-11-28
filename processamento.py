@@ -9,6 +9,7 @@ import math
 import os
 import socket
 import socketserver
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Sequence
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DEFAULT_PORT = 9000
+CONNECT_TIMEOUT_SECONDS = 5
 
 
 def generate_messages(count: int) -> list[str]:
@@ -85,14 +87,31 @@ def request_hashes(endpoint: tuple[str, int], messages: Sequence[str]) -> list[s
         )
 
     try:
-        with socket.create_connection(endpoint, timeout=30) as connection:
+        with socket.create_connection(
+            endpoint, timeout=CONNECT_TIMEOUT_SECONDS
+        ) as connection:
             connection.settimeout(30)
             connection.sendall(request + b"\n")
             with connection.makefile("rb") as response_stream:
                 response_line = response_stream.readline(MAX_RESPONSE_BYTES + 1)
     except OSError as error:
+        if isinstance(error, TimeoutError):
+            reason = "a tentativa expirou sem resposta"
+        elif isinstance(error, ConnectionRefusedError):
+            reason = "a porta recusou a conexão"
+        else:
+            reason = str(error)
         raise ConnectionError(
-            f"Falha ao comunicar com {endpoint[0]}:{endpoint[1]}: {error}"
+            f"Não foi possível conectar ao worker {endpoint[0]}:{endpoint[1]}: "
+            f"{reason}.\n"
+            "Verifique se:\n"
+            "  1. O worker está aberto e mostra 'Escutando na porta 9000'.\n"
+            "  2. O IP informado é o IP do computador worker, na mesma rede local.\n"
+            "  3. O firewall do worker permite conexões TCP de entrada na porta 9000 "
+            "em rede privada.\n"
+            "No Windows, teste no PowerShell: "
+            f"Test-NetConnection {endpoint[0]} -Port {endpoint[1]} "
+            "(TcpTestSucceeded deve ser True)."
         ) from error
 
     if not response_line:
@@ -394,7 +413,11 @@ def main() -> None:
                 parser.error(str(error))
         if args.mode == "distributed" and not args.nodes:
             parser.error("No modo distribuído, informe ao menos um --nodes IP:PORTA.")
-    args.func(args)
+    try:
+        args.func(args)
+    except ConnectionError as error:
+        print(f"\nERRO DE CONEXÃO\n{error}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

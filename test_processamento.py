@@ -10,6 +10,7 @@ from processamento import (
     calculate_locally,
     generate_messages,
     hash_messages,
+    request_hashes,
     split_evenly,
     start_interactive,
 )
@@ -70,6 +71,16 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(args.nodes, ["192.168.1.20:9000"])
         self.assertEqual(args.count, 10000)
         self.assertEqual(args.output, "resultados.tsv")
+
+    def test_worker_timeout_explains_common_network_checks(self):
+        with patch("processamento.socket.create_connection", side_effect=TimeoutError):
+            with self.assertRaises(ConnectionError) as error:
+                request_hashes(("192.168.1.7", 9000), ["teste"])
+
+        message = str(error.exception)
+        self.assertIn("a tentativa expirou sem resposta", message)
+        self.assertIn("worker está aberto", message)
+        self.assertIn("Test-NetConnection 192.168.1.7 -Port 9000", message)
 
 
 if __name__ == "__main__":
