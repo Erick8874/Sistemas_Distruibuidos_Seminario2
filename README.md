@@ -76,7 +76,7 @@ python processamento.py run --mode distributed --count 100000 --nodes 127.0.0.1:
 3. Digite `1` para iniciar como **WORKER** e pressione Enter. A janela mostrará o IP do computador. Deixe-a aberta.
 4. Se o Firewall do Windows perguntar, permita o Python **em redes privadas**. No Linux Mint, se o firewall UFW estiver ativo, libere a porta TCP `9000` apenas para a rede local (por exemplo, `sudo ufw allow from 192.168.1.0/24 to any port 9000 proto tcp`, substituindo a faixa pelo endereço correto da rede).
 5. No outro computador, abra um terminal na pasta do programa e execute o mesmo comando para iniciar o menu. Digite `2` para ser o **COORDENADOR**.
-6. Informe o IP mostrado pelo worker, escolha a quantidade de mensagens (Enter aceita 10.000) e o arquivo de resultados (Enter aceita `resultados.tsv`).
+6. Informe o IP mostrado pelo worker, escolha a quantidade de mensagens (Enter aceita 1.000.000) e o arquivo de resultados (Enter aceita `resultados.tsv`).
 7. Ao terminar, os resultados estarão na pasta do programa do coordenador. Para encerrar o worker, pressione Ctrl+C na janela dele.
 
 Na janela do worker aparecerá uma confirmação quando ele receber um lote e outra quando terminar os cálculos e enviar o resultado ao coordenador.

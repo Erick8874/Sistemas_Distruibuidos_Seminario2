@@ -58,6 +58,34 @@ class ProcessingTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_distributed_splits_batches_to_fit_protocol_limits(self):
+        server = WorkerServer(("127.0.0.1", 0), WorkerHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            messages = generate_messages(12)
+            endpoint = server.server_address
+            worker_output = io.StringIO()
+            with (
+                patch("processamento.MAX_REQUEST_BYTES", 100),
+                redirect_stdout(worker_output),
+            ):
+                self.assertEqual(
+                    calculate_distributed(messages, [endpoint]),
+                    hash_messages(messages),
+                )
+            received_counts = [
+                int(line.split("Recebido lote de ")[1].split(" mensagem(ns)")[0])
+                for line in worker_output.getvalue().splitlines()
+                if "Recebido lote de " in line
+            ]
+            self.assertGreater(len(received_counts), 1)
+            self.assertEqual(sum(received_counts), len(messages))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_interactive_worker_starts_with_default_port(self):
         with (
             patch("builtins.input", side_effect=["1", ""]),
@@ -75,7 +103,7 @@ class ProcessingTests(unittest.TestCase):
         args = run_calculation.call_args.args[0]
         self.assertEqual(args.mode, "distributed")
         self.assertEqual(args.nodes, ["192.168.1.20:9000"])
-        self.assertEqual(args.count, 10000)
+        self.assertEqual(args.count, 1000000)
         self.assertEqual(args.output, "resultados.tsv")
 
     def test_worker_timeout_explains_common_network_checks(self):

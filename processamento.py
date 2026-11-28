@@ -80,7 +80,7 @@ def request_hashes(endpoint: tuple[str, int], messages: Sequence[str]) -> list[s
         {"operation": "sha256", "messages": messages},
         ensure_ascii=False,
     ).encode("utf-8")
-    if len(request) > MAX_REQUEST_BYTES:
+    if len(request) + 1 > MAX_REQUEST_BYTES:
         raise ValueError(
             f"Lote para {endpoint[0]}:{endpoint[1]} excede "
             f"{MAX_REQUEST_BYTES} bytes."
@@ -140,6 +140,40 @@ def request_hashes(endpoint: tuple[str, int], messages: Sequence[str]) -> list[s
     return hashes
 
 
+def split_request_batches(messages: Sequence[str]) -> list[list[str]]:
+    batches = []
+    pending = [list(messages)]
+    empty_response_size = len(
+        json.dumps({"ok": True, "hashes": []}).encode("utf-8")
+    ) + 1
+    hash_size = len(json.dumps("0" * 64).encode("utf-8"))
+    while pending:
+        batch = pending.pop()
+        request = json.dumps(
+            {"operation": "sha256", "messages": batch},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        response_size = (
+            empty_response_size
+            + len(batch) * hash_size
+            + max(0, len(batch) - 1) * len(b", ")
+        )
+        if (
+            len(request) + 1 <= MAX_REQUEST_BYTES
+            and response_size <= MAX_RESPONSE_BYTES
+        ):
+            batches.append(batch)
+            continue
+        if len(batch) == 1:
+            raise ValueError(
+                "Uma mensagem excede o limite de tamanho do protocolo TCP."
+            )
+        middle = len(batch) // 2
+        pending.append(batch[middle:])
+        pending.append(batch[:middle])
+    return batches
+
+
 def calculate_distributed(
     messages: Sequence[str],
     endpoints: Sequence[tuple[str, int]],
@@ -151,10 +185,15 @@ def calculate_distributed(
 
     batches = split_evenly(messages, min(len(endpoints), len(messages)))
     active_endpoints = endpoints[: len(batches)]
-    with ThreadPoolExecutor(max_workers=len(batches)) as executor:
+    requests = [
+        (endpoint, request_batch)
+        for endpoint, batch in zip(active_endpoints, batches)
+        for request_batch in split_request_batches(batch)
+    ]
+    with ThreadPoolExecutor(max_workers=len(requests)) as executor:
         futures = [
             executor.submit(request_hashes, endpoint, batch)
-            for endpoint, batch in zip(active_endpoints, batches)
+            for endpoint, batch in requests
         ]
         return [digest for future in futures for digest in future.result()]
 
@@ -277,7 +316,7 @@ def start_interactive() -> None:
         else:
             print("Informe o IP mostrado na janela do worker.")
 
-    count = prompt_positive_int("Quantidade de mensagens SHA-256", 10000)
+    count = prompt_positive_int("Quantidade de mensagens SHA-256", 1000000)
     output = input("Arquivo de resultados [resultados.tsv]: ").strip()
     if not output:
         output = "resultados.tsv"
@@ -374,8 +413,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--count",
         type=nonnegative_int,
-        default=10000,
-        help="Quantidade de mensagens para calcular (padrão: 10000).",
+        default=1000000,
+        help="Quantidade de mensagens para calcular (padrão: 1000000).",
     )
     run_parser.add_argument(
         "--workers",
