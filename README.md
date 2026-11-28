@@ -79,6 +79,8 @@ python processamento.py run --mode distributed --count 100000 --nodes 127.0.0.1:
 6. Informe o IP mostrado pelo worker, escolha a quantidade de mensagens (Enter aceita 10.000) e o arquivo de resultados (Enter aceita `resultados.tsv`).
 7. Ao terminar, os resultados estarão na pasta do programa do coordenador. Para encerrar o worker, pressione Ctrl+C na janela dele.
 
+Na janela do worker aparecerá uma confirmação quando ele receber um lote e outra quando terminar os cálculos e enviar o resultado ao coordenador.
+
 O menu funciona igual nos dois sistemas; muda apenas o comando para iniciar Python. O programa usa a porta TCP `9000`. Não exponha essa porta diretamente à internet.
 
 ### Se aparecer "não foi possível conectar ao worker"

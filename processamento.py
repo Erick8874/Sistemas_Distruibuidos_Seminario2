@@ -177,13 +177,26 @@ class WorkerHandler(socketserver.StreamRequestHandler):
                 isinstance(message, str) for message in messages
             ):
                 raise ValueError("'messages' deve ser uma lista de textos.")
+            started_at = time.perf_counter()
+            print(
+                f"Recebido lote de {len(messages)} mensagem(ns) "
+                f"do coordenador {self.client_address[0]}.",
+                flush=True,
+            )
             response = {"ok": True, "hashes": hash_messages(messages)}
             encoded_response = json.dumps(response).encode("utf-8") + b"\n"
             if len(encoded_response) > MAX_RESPONSE_BYTES:
                 self._send_error("Resposta excede o limite de tamanho.")
                 return
             self.wfile.write(encoded_response)
+            elapsed = time.perf_counter() - started_at
+            print(
+                f"Lote concluído: {len(messages)} hash(es) calculado(s) "
+                f"em {elapsed:.3f} s. Resultado enviado ao coordenador.",
+                flush=True,
+            )
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            print(f"Solicitação inválida: {error}", flush=True)
             self._send_error(str(error))
 
     def _send_error(self, message: str) -> None:

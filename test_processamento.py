@@ -1,6 +1,8 @@
 import hashlib
+import io
 import threading
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from processamento import (
@@ -43,10 +45,14 @@ class ProcessingTests(unittest.TestCase):
         try:
             messages = generate_messages(12)
             endpoint = server.server_address
-            self.assertEqual(
-                calculate_distributed(messages, [endpoint]),
-                hash_messages(messages),
-            )
+            worker_output = io.StringIO()
+            with redirect_stdout(worker_output):
+                self.assertEqual(
+                    calculate_distributed(messages, [endpoint]),
+                    hash_messages(messages),
+                )
+            self.assertIn("Recebido lote de 12 mensagem(ns)", worker_output.getvalue())
+            self.assertIn("Lote concluído: 12 hash(es)", worker_output.getvalue())
         finally:
             server.shutdown()
             server.server_close()
