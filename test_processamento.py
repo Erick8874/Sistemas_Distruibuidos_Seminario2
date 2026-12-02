@@ -8,11 +8,14 @@ from unittest.mock import patch
 from processamento import (
     WorkerHandler,
     WorkerServer,
+    build_parser,
     calculate_distributed,
+    calculate_distributed_with_coordinator,
     calculate_locally,
     generate_messages,
     hash_messages,
     request_hashes,
+    run_calculation,
     split_evenly,
     start_interactive,
 )
@@ -53,6 +56,28 @@ class ProcessingTests(unittest.TestCase):
                 )
             self.assertIn("Recebido lote de 12 mensagem(ns)", worker_output.getvalue())
             self.assertIn("Lote concluído: 12 hash(es)", worker_output.getvalue())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_distributed_coordinator_calculates_half_alongside_one_worker(self):
+        server = WorkerServer(("127.0.0.1", 0), WorkerHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            messages = generate_messages(12)
+            endpoint = server.server_address
+            worker_output = io.StringIO()
+            with redirect_stdout(worker_output):
+                hashes = calculate_distributed_with_coordinator(
+                    messages,
+                    [endpoint],
+                    local_workers=1,
+                )
+
+            self.assertEqual(hashes, hash_messages(messages))
+            self.assertIn("Recebido lote de 6 mensagem(ns)", worker_output.getvalue())
         finally:
             server.shutdown()
             server.server_close()
@@ -117,7 +142,7 @@ class ProcessingTests(unittest.TestCase):
 
     def test_interactive_coordinator_uses_worker_ip_and_defaults(self):
         with (
-            patch("builtins.input", side_effect=["2", "192.168.1.20", "", ""]),
+            patch("builtins.input", side_effect=["2", "192.168.1.20", "n", "", ""]),
             patch("processamento.run_calculation") as run_calculation,
         ):
             start_interactive()
@@ -126,6 +151,50 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(args.nodes, ["192.168.1.20:9000"])
         self.assertEqual(args.count, 1000000)
         self.assertEqual(args.output, "resultados.tsv")
+        self.assertFalse(args.include_coordinator)
+
+    def test_interactive_coordinator_can_calculate_locally(self):
+        with (
+            patch("builtins.input", side_effect=["2", "192.168.1.20", "s", "", ""]),
+            patch("processamento.run_calculation") as run_calculation,
+        ):
+            start_interactive()
+
+        args = run_calculation.call_args.args[0]
+        self.assertTrue(args.include_coordinator)
+
+    def test_distributed_cli_option_uses_coordinator_processes(self):
+        args = build_parser().parse_args(
+            [
+                "run",
+                "--mode",
+                "distributed",
+                "--count",
+                "12",
+                "--workers",
+                "2",
+                "--nodes",
+                "127.0.0.1:9001",
+                "--include-coordinator",
+            ]
+        )
+        messages = generate_messages(args.count)
+        output = io.StringIO()
+        with (
+            patch(
+                "processamento.calculate_distributed_with_coordinator",
+                return_value=hash_messages(messages),
+            ) as calculate,
+            redirect_stdout(output),
+        ):
+            run_calculation(args)
+
+        calculate.assert_called_once_with(
+            messages,
+            [("127.0.0.1", 9001)],
+            local_workers=2,
+        )
+        self.assertIn("coordenador + 1 worker(s) remoto(s)", output.getvalue())
 
     def test_worker_timeout_explains_common_network_checks(self):
         with patch("processamento.socket.create_connection", side_effect=TimeoutError):

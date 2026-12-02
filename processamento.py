@@ -184,29 +184,66 @@ def process_worker_batches(
     return hashes
 
 
-def calculate_distributed(
+def _calculate_distributed(
     messages: Sequence[str],
     endpoints: Sequence[tuple[str, int]],
+    include_coordinator: bool,
+    local_workers: int | None,
 ) -> list[str]:
     if not endpoints:
         raise ValueError("Informe pelo menos um worker com --nodes.")
     if not messages:
         return []
 
-    worker_count = min(len(endpoints), len(messages))
+    participant_count = min(
+        len(endpoints) + int(include_coordinator),
+        len(messages),
+    )
+    participant_batches = split_evenly(messages, participant_count)
+    if include_coordinator:
+        local_messages = participant_batches[0]
+        remote_batches = participant_batches[1:]
+        worker_endpoints = endpoints[: participant_count - 1]
+    else:
+        local_messages = []
+        remote_batches = participant_batches
+        worker_endpoints = endpoints[:participant_count]
+
     worker_batches = [
         (endpoint, split_request_batches(batch))
-        for endpoint, batch in zip(
-            endpoints[:worker_count],
-            split_evenly(messages, worker_count),
-        )
+        for endpoint, batch in zip(worker_endpoints, remote_batches)
     ]
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
-        futures = [
+    with ThreadPoolExecutor(max_workers=participant_count) as executor:
+        futures = []
+        if include_coordinator:
+            workers = (
+                local_workers
+                if local_workers is not None
+                else os.cpu_count() or 1
+            )
+            futures.append(
+                executor.submit(calculate_locally, local_messages, workers)
+            )
+        futures.extend(
             executor.submit(process_worker_batches, endpoint, batches)
             for endpoint, batches in worker_batches
-        ]
+        )
         return [digest for future in futures for digest in future.result()]
+
+
+def calculate_distributed(
+    messages: Sequence[str],
+    endpoints: Sequence[tuple[str, int]],
+) -> list[str]:
+    return _calculate_distributed(messages, endpoints, False, None)
+
+
+def calculate_distributed_with_coordinator(
+    messages: Sequence[str],
+    endpoints: Sequence[tuple[str, int]],
+    local_workers: int,
+) -> list[str]:
+    return _calculate_distributed(messages, endpoints, True, local_workers)
 
 
 class WorkerHandler(socketserver.StreamRequestHandler):
@@ -299,6 +336,18 @@ def prompt_positive_int(prompt: str, default: int) -> int:
             print(error)
 
 
+def prompt_yes_no(prompt: str, default: bool = False) -> bool:
+    while True:
+        value = input(f"{prompt} [{'S/n' if default else 's/N'}]: ").strip().lower()
+        if not value:
+            return default
+        if value in {"s", "sim"}:
+            return True
+        if value in {"n", "não", "nao"}:
+            return False
+        print("Digite 's' para sim ou 'n' para não.")
+
+
 def start_interactive() -> None:
     print("\n=== SHA-256 entre dois computadores ===")
     print("1 - Este computador será o WORKER (recebe os cálculos)")
@@ -327,6 +376,9 @@ def start_interactive() -> None:
         else:
             print("Informe o IP mostrado na janela do worker.")
 
+    include_coordinator = prompt_yes_no(
+        "O coordenador também deve calcular sua parte?"
+    )
     count = prompt_positive_int("Quantidade de mensagens SHA-256", 1000000)
     output = input("Arquivo de resultados [resultados.tsv]: ").strip()
     if not output:
@@ -340,6 +392,7 @@ def start_interactive() -> None:
             workers=1,
             nodes=[f"{worker_ip}:{DEFAULT_PORT}"],
             output=output,
+            include_coordinator=include_coordinator,
         )
     )
 
@@ -359,8 +412,24 @@ def run_calculation(args: argparse.Namespace) -> None:
         worker_description = f"{min(args.workers, args.count)} processo(s)"
     else:
         endpoints = [parse_endpoint(value) for value in args.nodes]
-        hashes = calculate_distributed(messages, endpoints)
-        worker_description = f"{min(len(endpoints), args.count)} worker(s) remoto(s)"
+        include_coordinator = args.include_coordinator
+        if include_coordinator:
+            hashes = calculate_distributed_with_coordinator(
+                messages,
+                endpoints,
+                local_workers=args.workers,
+            )
+        else:
+            hashes = calculate_distributed(messages, endpoints)
+        worker_count = min(
+            len(endpoints),
+            max(0, args.count - int(include_coordinator)),
+        )
+        worker_description = (
+            f"coordenador + {worker_count} worker(s) remoto(s)"
+            if include_coordinator
+            else f"{worker_count} worker(s) remoto(s)"
+        )
 
     elapsed = time.perf_counter() - started_at
     if len(hashes) != len(messages):
@@ -431,7 +500,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--workers",
         type=positive_int,
         default=os.cpu_count() or 1,
-        help="Processos para o modo local (padrão: número de CPUs).",
+        help=(
+            "Processos locais (padrão: CPUs); no modo distribuído, usados "
+            "pelo coordenador."
+        ),
     )
     run_parser.add_argument(
         "--nodes",
@@ -439,6 +511,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="IP:PORTA",
         help="Endereços dos workers no modo distribuído.",
+    )
+    run_parser.add_argument(
+        "--include-coordinator",
+        action="store_true",
+        help="Também calcula uma parte localmente no modo distribuído.",
     )
     run_parser.add_argument(
         "--output",
@@ -469,6 +546,8 @@ def main() -> None:
     if args.command == "worker" and args.port > 65535:
         parser.error("A porta precisa estar entre 1 e 65535.")
     if args.command == "run":
+        if args.include_coordinator and args.mode != "distributed":
+            parser.error("--include-coordinator só pode ser usado no modo distribuído.")
         for endpoint in args.nodes:
             try:
                 parse_endpoint(endpoint)

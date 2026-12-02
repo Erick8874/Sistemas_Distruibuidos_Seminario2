@@ -76,8 +76,9 @@ python processamento.py run --mode distributed --count 100000 --nodes 127.0.0.1:
 3. Digite `1` para iniciar como **WORKER** e pressione Enter. A janela mostrará o IP do computador. Deixe-a aberta.
 4. Se o Firewall do Windows perguntar, permita o Python **em redes privadas**. No Linux Mint, se o firewall UFW estiver ativo, libere a porta TCP `9000` apenas para a rede local (por exemplo, `sudo ufw allow from 192.168.1.0/24 to any port 9000 proto tcp`, substituindo a faixa pelo endereço correto da rede).
 5. No outro computador, abra um terminal na pasta do programa e execute o mesmo comando para iniciar o menu. Digite `2` para ser o **COORDENADOR**.
-6. Informe o IP mostrado pelo worker, escolha a quantidade de mensagens (Enter aceita 1.000.000) e o arquivo de resultados (Enter aceita `resultados.tsv`).
-7. Ao terminar, os resultados estarão na pasta do programa do coordenador. Para encerrar o worker, pressione Ctrl+C na janela dele.
+6. Informe o IP mostrado pelo worker.
+7. Escolha se o coordenador também calculará sua parte; com um worker, as mensagens são divididas igualmente entre os dois. Depois, escolha a quantidade de mensagens (Enter aceita 1.000.000) e o arquivo de resultados (Enter aceita `resultados.tsv`).
+8. Ao terminar, os resultados estarão na pasta do programa do coordenador. Para encerrar o worker, pressione Ctrl+C na janela dele.
 
 Na janela do worker aparecerá uma confirmação quando ele receber um lote e outra quando terminar os cálculos e enviar o resultado ao coordenador.
 
@@ -106,11 +107,12 @@ O menu funciona igual nos dois sistemas; muda apenas o comando para iniciar Pyth
 4. Se o teste falhar, permita conexões TCP de entrada na porta `9000` no firewall do computador worker, apenas na rede privada/local. No Windows, permita o Python no perfil de rede privada; no Linux Mint com UFW ativo, libere a porta para a faixa da rede local.
 5. Confirme que os dois computadores estão na mesma rede e que ela não é uma rede Wi-Fi de convidados com isolamento de dispositivos.
 
-Para configurar múltiplos workers ou portas diferentes, use os comandos avançados abaixo. O coordenador divide as mensagens entre os workers e reúne os resultados na ordem original:
+Para configurar múltiplos workers ou portas diferentes, use os comandos avançados abaixo. O coordenador divide as mensagens entre os workers e reúne os resultados na ordem original. Adicione `--include-coordinator` para também usar o processador do coordenador; cada participante recebe uma parte equilibrada:
 
 ```powershell
 python processamento.py worker --bind 0.0.0.0 --port 9000
 python processamento.py run --mode distributed --count 100000 --nodes 192.168.1.20:9000 192.168.1.21:9000 --output distribuido.tsv
+python processamento.py run --mode distributed --count 100000 --include-coordinator --nodes 192.168.1.20:9000 --output distribuido-com-coordenador.tsv
 ```
 
 O protocolo TCP deste exemplo não usa TLS nem autenticação. Use-o apenas em uma rede confiável e não envie dados sensíveis.
